@@ -22,6 +22,11 @@ describe('infinite Life', () => {
       const N = 160, f = new Life(dna, N), g = new InfLife(dna, N, 1e9);
       for (let gen = 0; gen < 40; gen++) {
         for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (fcell(f, x, y) !== g.cell(x, y)) throw new Error(`${dna} gen ${gen}: cell ${x},${y} differs`);
+        // and the same colours: painted chunks against the finite world's pixels
+        for (const p of g.patches({ x0: 0, y0: 0, x1: N, y1: N })) {
+          const img = { data: new Uint8ClampedArray(p.pw * p.ph * 4) } as unknown as ImageData; p.paint(img); const px = new Uint32Array(img.data.buffer);
+          for (let y = 0; y < p.ph; y++) for (let x = 0; x < p.pw; x++) { const X = p.x + x, Y = p.y + y; if (X < N && Y < N && px[y * p.pw + x] !== f.px[Y * N + X]) throw new Error(`${dna} gen ${gen}: colour ${X},${Y} differs`) }
+        }
         f.step(1); g.step(1);
       }
     }
@@ -35,6 +40,13 @@ describe('infinite Life', () => {
     // still: one more generation changes only the oscillating blinkers, population stays 116 two generations on
     g.step(2); expect(g.population).toBe(116);
   }, 30000); // 1103 generations over a growing area: a few seconds, more on a busy machine
+  it('computes only around what changed: gliders and blinkers cost a few cells, not whole chunks', () => {
+    const g = new InfLife(conway(7), 64, 1e9);
+    while (g.gen < 3000) g.step(1);
+    g.cells = 0; g.step(1);
+    expect(g.population).toBe(116); // 6 gliders flying off plus settled debris
+    expect(g.cells).toBeLessThan(10000); // of 49 chunks × 16,384 cells
+  });
   it('drops empty chunks and refuses rules with birth on 0', () => {
     const g = new InfLife('lif:' + hx([0, 8, 0, 0, 30, 0, 0, 1]), 200, 1e9); // Conway births, no survival: dies out
     for (let i = 0; i < 10; i++) g.step(1);

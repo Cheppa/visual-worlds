@@ -40,7 +40,12 @@ TypeScript + Vite, no runtime dependencies and no UI framework (vanilla DOM + ca
   - World units match a finite world of size N, so `fitW`, `dive` and the start match. Infinite fractal and formula classes carry the same `view`/`N`/... fields that `dive` reads.
   - `patches(rect, z)` returns what to draw, back to front (z is in device pixels per world unit). `drawInf` keeps one canvas per patch key in an LRU capped at `PATCH_BYTES`, repaints a canvas only when its version `v` changes (within `PAINT_BUDGET`), fills the stage with `BG`, and snaps patch rects to device pixels so neighbours meet without seams.
   - Sims store state in sparse `CS`×`CS` (128) chunks keyed by `ckey`, and bump a chunk's `v` when it changes. They stop at chunk and step limits (constants in each module) and say so in `status()`.
-  - Infinite Life computes a generation chunk by chunk across frames if it must, into back buffers, and swaps every chunk at once. Ages update at the swap, so the picture never mixes generations. A live chunk always has its 8 neighbours, and empty chunks with no live neighbour are dropped.
+  - Infinite Life:
+    - A cell byte is its age: 0 dead, 1–8 alive, capped at 8 where the colour stops changing. State and colour update in one pass.
+    - Work follows activity. Each chunk keeps a dirty rect (the cells that changed last generation). A generation computes, per chunk, only the union of its own and its neighbours' dirty rects grown by one cell, so settled areas cost nothing and a glider costs a few dozen cells.
+    - A generation can span frames (time-budgeted). Computed rects are copied back at the end, so the picture never mixes generations.
+    - A live chunk always has its 8 neighbours; empty chunks with no live neighbour are dropped.
+    - `active`/`cells` count the work done in the last generation (tests use them).
   - Planes use `Pyramid`: level = ceil(log2 z − .25). Missing tiles are rendered nearest the centre first, while complete coarser and finer cached tiles are drawn underneath. Animated formulas use `FrameView`, which renders whole frames and shows them only when complete.
   - Zoom limits are `inf.zmin`/`zmax`; for sims, zmin is also raised so at most `MAX_VIS_CHUNKS` chunks fit on screen.
 - **Camera:** reset, 🎲, Mutate, editor Apply, the mode selector and 🪩 keep the camera (`openWorld(d, true)`, `resetGrid(src, true)`; `grid.fit` stops a rebuilt map from re-centring). Only ⌂ (`fitCam`), opening another world or page, presets, Dive, favourites and size changes fit it.
@@ -50,5 +55,8 @@ TypeScript + Vite, no runtime dependencies and no UI framework (vanilla DOM + ca
 - `tests/smoke.py` tests the **built** file. Run `npm test`, not the Python script alone, after changing `src/`.
 - Growth's tip simulation (`Tips`) is shared by the finite and infinite worlds: keep its random-number call order unchanged, or saved Growth DNA draws different trees.
 - Playwright's browsers live in `/opt/ms-playwright`, set through `PLAYWRIGHT_BROWSERS_PATH` in `/etc/environment`. In a shell started before that was set, prefix the command with it. Where that isn't set up, use a project venv (gitignored): `python3 -m venv .venv && .venv/bin/pip install playwright && .venv/bin/playwright install chromium` (browsers go to `~/.cache/ms-playwright`), then `npm run build && .venv/bin/python tests/smoke.py`, since `npm test` calls the system `python3`.
-- The Formula parser is hand-written (no `eval`). Keep it that way. Keep its function calls fixed-arity (no spread per call) and report used variables, so `render()` can skip `r`/`a`: both are measurable per-pixel costs.
+- The Formula parser is hand-written (no `eval`, no `new Function`). Keep it that way.
+  - `parse()` builds a tree. `compile()` turns it into a per-call closure, used for validation and as the reference. `compileRow()` evaluates a whole row per node: constants fold, `y`/`t` parts run once per row, and each one-argument function has its own written-out loop.
+  - Worlds render through `Rows` in `formula.ts`, which skips `r`/`a` unless the expression reads them.
+  - `tests/unit/expr.test.ts` checks that the row and per-call results are bit-identical. Extend it when adding functions or operators.
 - Optimisations must not change output: compare pixels against a build from before the change, with `performance.now` frozen so time budgets can't cut work short.

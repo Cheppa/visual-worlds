@@ -2,7 +2,7 @@
 import { Base } from './base';
 import { BG, baseHue, hs } from '../lib/color';
 import { $, esc } from '../lib/dom';
-import { compile, FUNCS, type Env } from '../lib/expr';
+import { compile, compileRow, FUNCS, type Env, type RowEnv } from '../lib/expr';
 import type { Rng } from '../lib/math';
 import type { Apply, Axis, InfWorld, Rect, WorldType } from '../types';
 import { FrameView, Pyramid } from './inf';
@@ -10,15 +10,33 @@ import { FrameView, Pyramid } from './inf';
 const VARS = (): Env => ({ x: 0, y: 0, t: 0, r: 0, a: 0 });
 const fok = (d: string) => { try { compile(d.slice(4).split('@')[0], VARS()); return true } catch { return false } };
 
+/** Shades rows of pixels with a whole-row evaluator. Callers fill `x` (row positions) for n pixels, then call shade();
+    r and a are computed from x and y only when the expression reads them (both are measurable per-pixel costs). */
+class Rows {
+  private readonly env: RowEnv = { x: new Float64Array(0), r: new Float64Array(0), a: new Float64Array(0), y: 0, t: 0 };
+  private readonly g: (n: number) => Float64Array; private readonly useR: boolean; private readonly useA: boolean;
+  constructor(src: string) { const used = new Set<string>(); this.g = compileRow(src, this.env, used); this.useR = used.has('r'); this.useA = used.has('a') }
+  /** The x buffer, at least n long. */
+  x(n: number) { const e = this.env; if (e.x.length < n) { e.x = new Float64Array(n); e.r = new Float64Array(n); e.a = new Float64Array(n) } return e.x }
+  /** Colour n pixels of the row at height y and time t into out from offset o. */
+  shade(out: Uint32Array, o: number, n: number, y: number, t: number, pal: number[]) {
+    const e = this.env, X = e.x, R = e.r, A = e.a;
+    if (this.useR) for (let i = 0; i < n; i++) { const x = X[i]; R[i] = Math.sqrt(x * x + y * y) }
+    if (this.useA) for (let i = 0; i < n; i++) A[i] = Math.atan2(y, X[i]);
+    e.y = y; e.t = t; const v = this.g(n);
+    for (let i = 0; i < n; i++) { const u = v[i] * .5 + .5; out[o + i] = isFinite(u) ? pal[((u < 0 || u >= 1 ? u - Math.floor(u) : u) * 255) | 0] : BG }
+  }
+}
+/** The row shader for an expression, or null if it doesn't parse. */
+const rows = (m: string) => { try { return new Rows(m) } catch { return null } };
+
 export class Form extends Base {
   readonly src: string; readonly view: { cx: number; cy: number; sc: number }; readonly pal: number[];
-  private readonly env = VARS(); private readonly f: (() => number) | null; private readonly dyn: boolean; private t = 0;
-  /** Whether the expression reads r / a: computing them per pixel costs more than many expressions. */
-  private readonly useR: boolean; private readonly useA: boolean;
+  private readonly f: Rows | null; private readonly dyn: boolean; private t = 0;
   constructor(dna: string, N: number) {
     super(dna, N); const [m, v] = dna.slice(4).replace(/\s/g, '').split('@'), q = (v || '0,0,3').split(',').map(Number);
     this.src = m; this.view = { cx: q[0] || 0, cy: q[1] || 0, sc: q[2] || 3 };
-    const used = new Set<string>(); let f = null; try { f = compile(m, this.env, used) } catch { } this.f = f; this.useR = used.has('r'); this.useA = used.has('a');
+    this.f = rows(m);
     this.dyn = /\bt\b/.test(m); this.pal = Array.from({ length: 256 }, (_, i) => hs(this.h0 + i * 1.3, .8, .2 + .45 * (.5 + .5 * Math.sin(i / 256 * 6.283))));
   }
   /** Frames render progressively into a back buffer within a time budget and are shown only when complete,
@@ -33,16 +51,12 @@ export class Form extends Base {
   }
   /** Continue the current frame; true once every row is done. Checks the clock every 8 rows. */
   private render() {
-    const N = this.N, { cx, cy, sc } = this.view, e = this.env, f = this.f!, useR = this.useR, useA = this.useA, out = this.back!;
+    const N = this.N, { cx, cy, sc } = this.view, f = this.f!, out = this.back!, X = f.x(N);
     const t0 = performance.now(), bud = N >= 256 ? 10 : 3, start = this.row;
-    e.t = this.passT;
+    for (let x0 = 0; x0 < N; x0++) X[x0] = cx + (x0 - N / 2) / N * sc; // the same for every row
     for (let y0 = start; y0 < N; y0 = ++this.row) {
       if (y0 !== start && (y0 & 7) === 0 && performance.now() - t0 > bud) return false;
-      for (let x0 = 0; x0 < N; x0++) {
-        const x = cx + (x0 - N / 2) / N * sc, y = cy - (y0 - N / 2) / N * sc; e.x = x; e.y = y;
-        if (useR) e.r = Math.sqrt(x * x + y * y); if (useA) e.a = Math.atan2(y, x); const u = f() * .5 + .5;
-        out[y0 * N + x0] = isFinite(u) ? this.pal[((u < 0 || u >= 1 ? u - Math.floor(u) : u) * 255) | 0] : BG;
-      }
+      f.shade(out, y0 * N, N, cy - (y0 - N / 2) / N * sc, this.passT, this.pal);
     }
     return true;
   }
@@ -53,28 +67,26 @@ export class Form extends Base {
     complete, so the picture never mixes times). Has the fields `dive` reads. */
 export class InfForm implements InfWorld {
   readonly inf = true; readonly src: string; readonly view: { cx: number; cy: number; sc: number }; readonly pal: number[];
-  private readonly env = VARS(); private readonly f: () => number; private readonly useR: boolean; private readonly useA: boolean;
-  private readonly dyn: boolean; private t = 0; private passT = 0;
+  private readonly f: Rows; private readonly dyn: boolean; private t = 0; private passT = 0;
   private readonly pyr: Pyramid | null = null; private readonly fv: FrameView | null = null;
   constructor(readonly dna: string, readonly N: number) {
     const [m, v] = dna.slice(4).replace(/\s/g, '').split('@'), q = (v || '0,0,3').split(',').map(Number);
     this.src = m; this.view = { cx: q[0] || 0, cy: q[1] || 0, sc: q[2] || 3 };
-    const used = new Set<string>(); this.f = compile(m, this.env, used); this.useR = used.has('r'); this.useA = used.has('a');
+    this.f = new Rows(m);
     this.dyn = /\bt\b/.test(m); const h0 = baseHue(dna); this.pal = Array.from({ length: 256 }, (_, i) => hs(h0 + i * 1.3, .8, .2 + .45 * (.5 + .5 * Math.sin(i / 256 * 6.283))));
     const { cx, cy, sc } = this.view;
     if (this.dyn) this.fv = new FrameView((r, pw, ph, y, px, o) => {
       if (y === 0) this.passT = this.t;
-      const sx = (r.x1 - r.x0) / pw, wy = r.y0 + y * (r.y1 - r.y0) / ph;
-      this.row(px, o, pw, this.passT, i => cx + (r.x0 + i * sx - N / 2) / N * sc, cy - (wy - N / 2) / N * sc);
+      const sx = (r.x1 - r.x0) / pw, wy = r.y0 + y * (r.y1 - r.y0) / ph, X = this.f.x(pw);
+      for (let i = 0; i < pw; i++) X[i] = cx + (r.x0 + i * sx - N / 2) / N * sc;
+      this.f.shade(px, o, pw, cy - (wy - N / 2) / N * sc, this.passT, this.pal);
     });
-    else { const n = 128; this.pyr = new Pyramid(n, -6, 30, (tl, y, px, o) => { const s = 2 ** tl.L; this.row(px, o, n, 0, i => cx + ((tl.i * n + i) / s - N / 2) / N * sc, cy - ((tl.j * n + y) / s - N / 2) / N * sc) }) }
-  }
-  /** One row of n pixels at height y, x from xs(i). Same maths as the finite render. */
-  private row(out: Uint32Array, o: number, n: number, t: number, xs: (i: number) => number, y: number) {
-    const e = this.env, f = this.f, useR = this.useR, useA = this.useA, pal = this.pal; e.t = t; e.y = y;
-    for (let i = 0; i < n; i++) {
-      const x = xs(i); e.x = x; if (useR) e.r = Math.sqrt(x * x + y * y); if (useA) e.a = Math.atan2(y, x); const u = f() * .5 + .5;
-      out[o + i] = isFinite(u) ? pal[((u < 0 || u >= 1 ? u - Math.floor(u) : u) * 255) | 0] : BG;
+    else {
+      const n = 128;
+      this.pyr = new Pyramid(n, -6, 30, (tl, y, px, o) => {
+        const s = 2 ** tl.L, X = this.f.x(n); for (let i = 0; i < n; i++) X[i] = cx + ((tl.i * n + i) / s - N / 2) / N * sc;
+        this.f.shade(px, o, n, cy - ((tl.j * n + y) / s - N / 2) / N * sc, 0, this.pal);
+      });
     }
   }
   step(n: number) { if (this.dyn) { this.t += n * .001; this.fv!.dirty = true } }
