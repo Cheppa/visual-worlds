@@ -1,10 +1,11 @@
 /* Formula: for:<expr>@cx,cy,scale ; variables x y t r a. */
 import { Base } from './base';
-import { BG, hs } from '../lib/color';
+import { BG, baseHue, hs } from '../lib/color';
 import { $, esc } from '../lib/dom';
 import { compile, FUNCS, type Env } from '../lib/expr';
 import type { Rng } from '../lib/math';
-import type { Apply, Axis, WorldType } from '../types';
+import type { Apply, Axis, InfWorld, Rect, WorldType } from '../types';
+import { FrameView, Pyramid } from './inf';
 
 const VARS = (): Env => ({ x: 0, y: 0, t: 0, r: 0, a: 0 });
 const fok = (d: string) => { try { compile(d.slice(4).split('@')[0], VARS()); return true } catch { return false } };
@@ -47,6 +48,40 @@ export class Form extends Base {
   }
 }
 
+/** Infinite formula: the same plane as a finite world of size N (world unit = one pixel of it), without edges.
+    Static formulas render as an endless tile pyramid; formulas of t render whole frames of the visible area (shown when
+    complete, so the picture never mixes times). Has the fields `dive` reads. */
+export class InfForm implements InfWorld {
+  readonly inf = true; readonly src: string; readonly view: { cx: number; cy: number; sc: number }; readonly pal: number[];
+  private readonly env = VARS(); private readonly f: () => number; private readonly useR: boolean; private readonly useA: boolean;
+  private readonly dyn: boolean; private t = 0; private passT = 0;
+  private readonly pyr: Pyramid | null = null; private readonly fv: FrameView | null = null;
+  constructor(readonly dna: string, readonly N: number) {
+    const [m, v] = dna.slice(4).replace(/\s/g, '').split('@'), q = (v || '0,0,3').split(',').map(Number);
+    this.src = m; this.view = { cx: q[0] || 0, cy: q[1] || 0, sc: q[2] || 3 };
+    const used = new Set<string>(); this.f = compile(m, this.env, used); this.useR = used.has('r'); this.useA = used.has('a');
+    this.dyn = /\bt\b/.test(m); const h0 = baseHue(dna); this.pal = Array.from({ length: 256 }, (_, i) => hs(h0 + i * 1.3, .8, .2 + .45 * (.5 + .5 * Math.sin(i / 256 * 6.283))));
+    const { cx, cy, sc } = this.view;
+    if (this.dyn) this.fv = new FrameView((r, pw, ph, y, px, o) => {
+      if (y === 0) this.passT = this.t;
+      const sx = (r.x1 - r.x0) / pw, wy = r.y0 + y * (r.y1 - r.y0) / ph;
+      this.row(px, o, pw, this.passT, i => cx + (r.x0 + i * sx - N / 2) / N * sc, cy - (wy - N / 2) / N * sc);
+    });
+    else { const n = 128; this.pyr = new Pyramid(n, -6, 30, (tl, y, px, o) => { const s = 2 ** tl.L; this.row(px, o, n, 0, i => cx + ((tl.i * n + i) / s - N / 2) / N * sc, cy - ((tl.j * n + y) / s - N / 2) / N * sc) }) }
+  }
+  /** One row of n pixels at height y, x from xs(i). Same maths as the finite render. */
+  private row(out: Uint32Array, o: number, n: number, t: number, xs: (i: number) => number, y: number) {
+    const e = this.env, f = this.f, useR = this.useR, useA = this.useA, pal = this.pal; e.t = t; e.y = y;
+    for (let i = 0; i < n; i++) {
+      const x = xs(i); e.x = x; if (useR) e.r = Math.sqrt(x * x + y * y); if (useA) e.a = Math.atan2(y, x); const u = f() * .5 + .5;
+      out[o + i] = isFinite(u) ? pal[((u < 0 || u >= 1 ? u - Math.floor(u) : u) * 255) | 0] : BG;
+    }
+  }
+  step(n: number) { if (this.dyn) { this.t += n * .001; this.fv!.dirty = true } }
+  patches(r: Rect, z: number) { return this.pyr ? this.pyr.view(r, z) : this.fv!.view(r, z) }
+  status() { return this.pyr ? this.pyr.status() : this.fv!.status() }
+}
+
 const FA = ['x', 'y', 'r', 'a', 't'], FF = ['sin', 'cos', 'abs', 'fract'];
 /** Single-argument functions, interchangeable in the grid map. */
 const UNARY = ['sin', 'cos', 'tan', 'abs', 'sqrt', 'exp', 'log', 'floor', 'sign', 'fract'];
@@ -66,6 +101,7 @@ export const formula: WorldType<Form> = {
   N: 256, tn: 40, sp: 3, tb: 16,
   pre: { Ripples: 'for:sin(r*10-t*3)@0,0,3', Interference: 'for:sin(x*10+t)+sin(y*10-t)@0,0,3', Spiral: 'for:sin(a*3+r*8-t*2)@0,0,3', Plasma: 'for:sin(x*3+t)+sin(y*4-t)+sin((x+y)*2+t)@0,0,4', Hyperbolas: 'for:sin(x*y*6+t)@0,0,3', Moire: 'for:sin(x*x*20-y*y*20+t)@0,0,2' },
   make: (d, n) => new Form(d, n),
+  inf: { z: 1, cover: false, zmin: 1 / 64, zmax: 2 ** 29, make: (d, n) => fok(d) ? new InfForm(d, n) : null, why: 'the formula does not parse' },
   rand: r => { for (let k = 0; k < 20; k++) { const e = fgen(r, 3); if (/[xyra]/.test(e.replace(/\b(sin|cos|abs|fract)\b/g, ''))) return `for:sin(${e}*${2 + (r() * 6 | 0)})@0,0,${2 + (r() * 4 | 0)}` } return 'for:sin(r*8-t)@0,0,3' },
   mut: (d, r) => { const m = d.split('@'), re = /\b(x|y|r|a|t|\d)\b/g, n = (m[0].match(re) || []).length, k = r() * n | 0; let i = 0; m[0] = m[0].replace(re, s => i++ === k ? (r() < .7 ? FA[r() * 5 | 0] : String(1 + (r() * 6 | 0))) : s); const o = m.join('@'); return fok(o) ? o : d },
   valid: d => /^for:[a-z0-9+\-*\/^().,@\s]+$/i.test(d) && fok(d), edit,

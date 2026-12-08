@@ -14,7 +14,8 @@ button:disabled{opacity:.4}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 #ctl{position:absolute;left:6px;right:6px;bottom:6px;padding:6px;border:1px solid var(--ln);border-radius:12px;background:var(--pn);backdrop-filter:blur(6px);display:flex;flex-direction:column;gap:6px}
 #ctl input[type=range]{flex:1}
-#hint,#sl{color:var(--mu);font-size:12px}
+#hint,#sl,#st{color:var(--mu);font-size:12px}
+#st[hidden]{display:none}
 nav{display:flex;border-top:1px solid var(--ln)}
 nav button{flex:1;border:0;border-radius:0;background:transparent;min-height:44px}
 nav button.on{background:transparent;color:var(--ac);font-weight:600}
@@ -24,6 +25,10 @@ nav button.on{background:transparent;color:var(--ac);font-weight:600}
 .sw{width:18px;height:18px;border-radius:4px;display:inline-block;flex:none}
 .rl{display:flex;gap:6px;align-items:center}.rl select{flex:1;min-width:0}
 #locks{gap:4px}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.lrow{display:flex;flex-direction:column;gap:4px}
+.chips button{min-height:36px;min-width:32px;flex:1;padding:0;font-variant-numeric:tabular-nums}
+.chips{flex-wrap:nowrap}
 #locks[hidden]{display:none}
 #locks .lbl{color:var(--mu);font-size:12px;margin-right:2px}
 #locks button{min-height:28px;padding:0 9px;border-radius:14px;font-size:12px}

@@ -8,12 +8,14 @@
     "preview": "vite preview",
     "typecheck": "tsc",
     "test": "vitest run && npm run build && python3 tests/smoke.py",
-    "test:unit": "vitest run"
+    "test:unit": "vitest run",
+    "deploy": "npm run build && npx wrangler deploy"
   },
   "devDependencies": {
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vite-plugin-singlefile": "^2.3.4",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.1"
   }
 }

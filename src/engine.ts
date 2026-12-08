@@ -2,7 +2,9 @@
 import { $ } from './lib/dom';
 import { cl, hash, mulberry } from './lib/math';
 import { TYPES } from './worlds';
-import type { Cam, World, WorldType } from './types';
+import { isInf, type AnyWorld, type Cam, type InfWorld, type Patch, type World, type WorldType } from './types';
+import { BG, css } from './lib/color';
+import { CS } from './worlds/inf';
 import { layout, type Layout } from './layout';
 import { Atlas } from './atlas';
 
@@ -15,19 +17,36 @@ export const S = {
   paused: false,
   /** Steps per second and the fractional-step accumulator. */
   sps: 1000, acc: 0,
-  world: null as unknown as World,
+  world: null as unknown as AnyWorld,
   T: TYPES.ant as WorldType,
   page: '',
   /** Stage size in CSS pixels and device pixel ratio. */
   W: 300, H: 300, dpr: 1,
   /** World size preset (index into WORLD_SIZES); grid tiles are unaffected. */
   size: 0,
+  /** Why the open world isn't infinite although the Infinite size is chosen ('' otherwise). */
+  infWhy: '',
 };
 
-/** World size presets: multiples of each page's base size (its `N`). */
-export const WORLD_SIZES = [{ label: 'Small', k: 1 }, { label: 'Medium', k: 2 }, { label: 'Large', k: 3 }];
-/** Size of the open world for type T at the current preset. */
-export const worldN = (T: WorldType = S.T) => T.N * WORLD_SIZES[S.size].k;
+/** World size presets: multiples of each page's base size (its `N`). k = 0 is Infinite (WorldType.inf). */
+export const WORLD_SIZES = [{ label: 'Small', k: 1 }, { label: 'Medium', k: 2 }, { label: 'Large', k: 3 }, { label: 'Infinite', k: 0 }];
+export const infSize = () => WORLD_SIZES[S.size].k === 0;
+/** Size of a finite open world for type T at the current preset (Infinite falls back to Large). */
+export const worldN = (T: WorldType = S.T) => T.N * (WORLD_SIZES[S.size].k || 3);
+/** Height of the control panel over the bottom of the stage, plus a margin. */
+const ctlH = () => $('ctl').offsetHeight + 6;
+
+/** Build the open world for DNA d of the current type at the current size. Infinite worlds get a starting area N sized
+    from the viewport: covering it at the type's starting zoom (sims), or its shorter side above the panel (planes). */
+export function makeWorld(d: string): AnyWorld {
+  const T = S.T; S.infWhy = '';
+  if (infSize()) {
+    const I = T.inf, ch = ctlH();
+    if (I) { const N = I.cover ? Math.ceil(Math.max(S.W, S.H + ch) / I.z) : Math.max(64, Math.round(Math.min(S.W, S.H - ch) * .95)), w = I.make(d, N); if (w) return w }
+    S.infWhy = I?.why ?? 'not available on this page';
+  }
+  return T.make(d, worldN());
+}
 
 export const grid = {
   seed: (Math.random() * 1e9) | 0, src: null as string | null, cache: new Map<string, World>(), sel: null as World | null, rot: 0,
@@ -35,6 +54,8 @@ export const grid = {
   locks: {} as Record<string, string[]>, ref: null as string | null,
   /** Enumerated layout when the locks leave a finite space (null: random tiles; undefined: not computed since the last reset). */
   space: undefined as Layout | null | undefined,
+  /** Centre the camera on the map's home tile when the layout is next computed (false after a camera-keeping reset). */
+  fit: true,
 };
 
 /** The current layout, computed on first use after a reset (when the world for this page exists). Centres the camera on the reference. */
@@ -45,8 +66,9 @@ function gridLayout() {
     if (!grid.ref || grid.ref.slice(0, 3) !== S.page) grid.ref = grid.src ?? S.world.dna;
     const sp = S.T.space(grid.ref, lk);
     // Map coordinates are relative to the home tile (0,0): centre the camera there.
-    if (sp) { grid.space = layout(sp); cams.g = { x: TS / 2, y: TS / 2, z: Math.max(.6, S.W / (5 * P)) } }
+    if (sp) { grid.space = layout(sp); if (grid.fit) cams.g = fitMap() }
   }
+  grid.fit = true;
   return grid.space;
 }
 export const cams: Record<'w' | 'g', Cam> = { w: { x: 128, y: 128, z: 2 }, g: { x: 2.5 * P, y: 2.5 * P, z: 1.2 } };
@@ -58,8 +80,24 @@ export const on = { select: (_d: string) => {}, open: (_d: string) => {}, space:
 const cv = $<HTMLCanvasElement>('cv'), ctx = cv.getContext('2d')!;
 
 const fitG = (): Cam => ({ x: 2.5 * P, y: 2.5 * P, z: Math.max(.6, S.W / (5 * P)) });
+/** Map coordinates are relative to the home tile (0,0): centre on it. */
+const fitMap = (): Cam => ({ x: TS / 2, y: TS / 2, z: Math.max(.6, S.W / (5 * P)) });
+/** Reset the current view's camera (the ⌂ button): fit the world, or the grid / map home. */
+export function fitCam() { if (S.mode === 'w') cams.w = fitW(); else cams.g = grid.space ? fitMap() : fitG() }
 /** Camera that fits the world above the control panel. */
-export const fitW = (): Cam => { const N = S.world.N, ch = $('ctl').offsetHeight + 6, z = Math.min(S.W, S.H - ch) / N * .95; return { x: N / 2, y: N / 2 + ch / 2 / z, z } };
+export const fitW = (): Cam => {
+  const w = S.world, N = w.N, ch = ctlH();
+  if (isInf(w)) { const z = S.T.inf?.cover ? S.T.inf.z : 1; return { x: N / 2, y: N / 2 + ch / 2 / z, z } }
+  const z = Math.min(S.W, S.H - ch) / N * .95; return { x: N / 2, y: N / 2 + ch / 2 / z, z };
+};
+/** Zoom limits for the open world. Infinite sims also keep the visible chunk count (and so the drawing per frame) bounded. */
+function zoomLimits(): [number, number] {
+  const w = S.world, { W, H } = S;
+  if (isInf(w)) { const I = S.T.inf!; return [Math.max(I.zmin, I.cover ? Math.sqrt(W * H / MAX_VIS_CHUNKS) / CS : 0), I.zmax] }
+  return [Math.min(.5, Math.min(W, H) / w.N * .8), 60];
+}
+/** Most chunks an infinite sim may have on screen at the lowest zoom. */
+const MAX_VIS_CHUNKS = 1200;
 
 /* ---- Tile storage: every cached tile holds an atlas slot; eviction frees both ---- */
 const atlas = new Atlas(), slot = new Map<World, number>();
@@ -99,18 +137,20 @@ function getTile(i: number, j: number, budget: { n: number }) {
   if (L) { const d = L.at(i, j); if (!d) return null; if (budget.n <= 0) return null; s = d }
   else {
     if (budget.n <= 0) return null;
-    const r = mulberry(hash(grid.seed + ':' + k)); s = grid.src ? (i === 0 && j === 0 ? grid.src : T.mut(grid.src, r)) : T.rand(r);
+    if (!grid.ref || grid.ref.slice(0, 3) !== S.page) grid.ref = grid.src ?? S.world.dna;
+    // Random tiles get the reference as base, so a type can keep what isn't random (Life's start).
+    const r = mulberry(hash(grid.seed + ':' + k)); s = grid.src ? (i === 0 && j === 0 ? grid.src : T.mut(grid.src, r)) : T.rand(r, grid.ref);
     const lk = grid.locks[S.page];
     if (lk?.length && T.lock && s !== grid.src) { // locks that can't be enumerated: random tiles with the locked genes copied in
-      if (!grid.ref || grid.ref.slice(0, 3) !== S.page) grid.ref = grid.src ?? S.world.dna;
       const l = T.lock(grid.ref, s, lk); if (T.valid(l)) s = l;
     }
   }
   let id = atlas.alloc(); if (id === null) { evict(Math.max(0, grid.cache.size - 64)); id = atlas.alloc(); if (id === null) return null }
   budget.n--; t = T.make(s, T.tn); grid.cache.set(k, t); slot.set(t, id); return t;
 }
-/** Rebuild the grid: random worlds when src is null, otherwise mutations of src (which also becomes the lock reference). */
-export function resetGrid(src: string | null) { grid.src = src; if (src) grid.ref = src; clearTiles(); grid.space = undefined; cams.g = fitG() }
+/** Rebuild the grid: random worlds when src is null, otherwise mutations of src (which also becomes the lock reference).
+    keepCam leaves the camera where it is (🎲, Mutate, editor); otherwise it is fitted to the new grid. */
+export function resetGrid(src: string | null, keepCam = false) { grid.src = src; if (src) grid.ref = src; clearTiles(); grid.space = undefined; grid.fit = !keepCam; if (!keepCam) cams.g = fitG() }
 
 /* ---- Frame loop: step accumulator; grid tiles stepped in rotating order within a time budget ---- */
 /** ms per frame for creating, stepping and flushing grid tiles; leaves room for drawing within a 60 Hz frame. */
@@ -126,7 +166,9 @@ export function frame(t: number) {
   ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0); ctx.clearRect(0, 0, W, H);
   ctx.translate(W / 2, H / 2); ctx.scale(c.z, c.z); ctx.translate(-c.x, -c.y); ctx.imageSmoothingEnabled = c.z < 1;
   if (S.mode === 'w') {
-    const w = S.world; w.step(Math.min(n, 5000));
+    const w = S.world;
+    if (isInf(w)) { drawInf(w, c, n); return }
+    w.step(Math.min(n, 5000));
     const fresh = w !== wShown; if (fresh) { wcv.width = wcv.height = w.N; wShown = w }
     if (w.flush() || fresh) wcx.putImageData(w.img, 0, 0); ctx.drawImage(wcv, 0, 0, w.N, w.N);
     if (w.ents) { ctx.fillStyle = '#fff'; for (const e of w.ents) ctx.fillRect(e.x, e.y, 1, 1) }
@@ -147,6 +189,56 @@ export function frame(t: number) {
   if (grid.cache.size > MAX_TILES) evict(MAX_TILES - 300);
 }
 
+/* ---- Infinite worlds: the world fills the stage; each patch gets a cached canvas, repainted when its version changes ---- */
+/** Canvas memory for patches (evicting least recently drawn past it), and ms per frame for repainting patches. */
+const PATCH_BYTES = 96 << 20, PAINT_BUDGET = 6, BG_CSS = css(BG);
+const pcache = new Map<string, { cv: HTMLCanvasElement; cx: CanvasRenderingContext2D; v: number; used: number }>();
+let pframe = 0, pbytes = 0, pWorld: InfWorld | null = null;
+/** Reusable ImageData per patch size. */
+const scratch = new Map<string, ImageData>();
+function scratchImg(w: number, h: number) {
+  const k = w + 'x' + h; let im = scratch.get(k);
+  if (!im) { if (scratch.size > 8) scratch.clear(); im = new ImageData(w, h); scratch.set(k, im) }
+  return im;
+}
+const dropCanvas = (cv: HTMLCanvasElement) => { pbytes -= cv.width * cv.height * 4; cv.width = cv.height = 0 };
+function clearPatches() { for (const e of pcache.values()) dropCanvas(e.cv); pcache.clear() }
+/** The canvas for patch p, repainted if stale and the paint budget allows (a stale canvas is still drawn); null if none yet. */
+function patchCanvas(p: Patch, t0: number) {
+  let e = pcache.get(p.key);
+  if (e && (e.v === p.v || performance.now() - t0 > PAINT_BUDGET)) { e.used = pframe; return e.cv }
+  if (!e) {
+    if (performance.now() - t0 > PAINT_BUDGET) return null;
+    const cv = document.createElement('canvas'); cv.width = cv.height = 0; e = { cv, cx: cv.getContext('2d')!, v: -1, used: pframe }; pcache.set(p.key, e);
+  }
+  if (e.cv.width !== p.pw || e.cv.height !== p.ph) { pbytes -= e.cv.width * e.cv.height * 4; e.cv.width = p.pw; e.cv.height = p.ph; pbytes += p.pw * p.ph * 4 }
+  const img = scratchImg(p.pw, p.ph); p.paint(img); e.cx.putImageData(img, 0, 0); e.v = p.v; e.used = pframe;
+  return e.cv;
+}
+function evictPatches() {
+  const old = [...pcache].filter(([, e]) => e.used !== pframe).sort((a, b) => a[1].used - b[1].used);
+  for (const [k, e] of old) { if (pbytes <= PATCH_BYTES * .75) break; dropCanvas(e.cv); pcache.delete(k) }
+}
+/** For tests: patch canvases cached and their bytes. */
+export const patchStats = () => ({ patches: pcache.size, bytes: pbytes });
+/** Step and draw an infinite world over the whole stage. Patch rects snap to device pixels so neighbours meet exactly. */
+function drawInf(w: InfWorld, c: Cam, n: number) {
+  if (w !== pWorld) { clearPatches(); pWorld = w }
+  w.step(Math.min(n, 5000));
+  const { W, H, dpr } = S, z = c.z * dpr, ox = cv.width / 2 - c.x * z, oy = cv.height / 2 - c.y * z;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = BG_CSS; ctx.fillRect(0, 0, cv.width, cv.height);
+  const ps = w.patches({ x0: c.x - W / 2 / c.z, y0: c.y - H / 2 / c.z, x1: c.x + W / 2 / c.z, y1: c.y + H / 2 / c.z }, z), t0 = performance.now(); pframe++;
+  for (const p of ps) {
+    const pc = patchCanvas(p, t0); if (!pc) continue;
+    const X0 = Math.round(ox + p.x * z), X1 = Math.round(ox + (p.x + p.w) * z), Y0 = Math.round(oy + p.y * z), Y1 = Math.round(oy + (p.y + p.h) * z);
+    if (X1 <= X0 || Y1 <= Y0) continue;
+    // Cells stay crisp when enlarged; plane tiles (rendered near screen resolution) and shrunk cells are smoothed.
+    ctx.imageSmoothingEnabled = p.key[0] !== 'c' || X1 - X0 < p.pw; ctx.drawImage(pc, X0, Y0, X1 - X0, Y1 - Y0);
+  }
+  if (w.ents) { ctx.setTransform(z, 0, 0, z, ox, oy); ctx.fillStyle = '#fff'; for (const e of w.ents) ctx.fillRect(e.x, e.y, 1, 1) }
+  if (pbytes > PATCH_BYTES) evictPatches();
+}
+
 /** Keep the grid camera's centre over the map, so its edges can come to mid-screen but no further. */
 function clampToMap(c: Cam, L: Layout) {
   const x0 = -Number(L.home[0]) * P, y0 = -Number(L.home[1]) * P;
@@ -155,8 +247,8 @@ function clampToMap(c: Cam, L: Layout) {
 
 /* ---- Pan / zoom (mouse, wheel, touch pinch) ---- */
 export function zoomAt(sx: number, sy: number, f: number) {
-  const c = cam(), { W, H } = S, lo = S.mode === 'g' ? .3 : Math.min(.5, Math.min(W, H) / S.world.N * .8), wx = c.x + (sx - W / 2) / c.z, wy = c.y + (sy - H / 2) / c.z;
-  c.z = cl(c.z * f, lo, 60); c.x = wx - (sx - W / 2) / c.z; c.y = wy - (sy - H / 2) / c.z;
+  const c = cam(), { W, H } = S, [lo, hi] = S.mode === 'g' ? [.3, 60] : zoomLimits(), wx = c.x + (sx - W / 2) / c.z, wy = c.y + (sy - H / 2) / c.z;
+  c.z = cl(c.z * f, lo, hi); c.x = wx - (sx - W / 2) / c.z; c.y = wy - (sy - H / 2) / c.z;
 }
 const ptrs = new Map<number, { x: number; y: number }>();
 /** Current gesture: start time and accumulated movement (a tap is short and still). */

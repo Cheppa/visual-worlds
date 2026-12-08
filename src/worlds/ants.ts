@@ -4,7 +4,8 @@ import { Base } from './base';
 import { bytes, hx } from '../lib/codec';
 import { BG, baseHue, css, hs } from '../lib/color';
 import { cl, hash, mulberry, type Rng } from '../lib/math';
-import type { Apply, Axis, Bands, Space, WorldType } from '../types';
+import type { Apply, Axis, Bands, InfWorld, Rect, Space, WorldType } from '../types';
+import { chunkOK, chunkPatches, ckey, CS, CSH, num, type ChunkBase } from './inf';
 
 /** [turn 0..7 in 45° steps clockwise, stride 1..4] */
 type Rule = [number, number];
@@ -51,13 +52,18 @@ function palette(dna: string, nc: number) { const h0 = baseHue(dna), p = [BG]; f
 
 interface Ant { x: number; y: number; h: number; rules: Rule[] }
 
+/** Starting ants for an N×N area: the first in the centre, the others near it; headings from the DNA. */
+function startAnts(s: Spec, dna: string, N: number): Ant[] {
+  // With only 90° turns, start on a straight heading so the ant stays on the square lattice.
+  const r = mulberry(hash(dna)), hm = modeOf(s) < 2 ? 6 : 7;
+  return s.ents.map((rules, k) => ({ x: (N / 2 + (k ? (r() - .5) * N * .2 : 0)) | 0, y: (N / 2 + (k ? (r() - .5) * N * .2 : 0)) | 0, h: ((r() * 8) | 0) & hm, rules }));
+}
+
 export class Ants extends Base {
   readonly spec: Spec; readonly pal: number[]; readonly cells: Uint8Array; readonly ents: Ant[];
   constructor(dna: string, N: number) {
     super(dna, N); const s = this.spec = decode(dna); this.pal = palette(dna, s.nc); this.cells = new Uint8Array(N * N);
-    // With only 90° turns, start on a straight heading so the ant stays on the square lattice.
-    const r = mulberry(hash(dna)), hm = modeOf(s) < 2 ? 6 : 7;
-    this.ents = s.ents.map((rules, k) => ({ x: (N / 2 + (k ? (r() - .5) * N * .2 : 0)) | 0, y: (N / 2 + (k ? (r() - .5) * N * .2 : 0)) | 0, h: ((r() * 8) | 0) & hm, rules }));
+    this.ents = startAnts(s, dna, N);
   }
   step(n: number) {
     const N = this.N, c = this.cells, px = this.px, pal = this.pal, nc = this.spec.nc;
@@ -67,6 +73,45 @@ export class Ants extends Base {
     }
     this.dirty = true;
   }
+}
+
+/* ---- Infinite ants: the same ants on an endless plane. Cells live in sparse chunks; an ant keeps a reference to the
+   chunk it is in, so a step only looks a chunk up when it crosses into another one. Starts like a finite world of size N
+   and matches it exactly until an ant reaches that world's edge (where the finite one would wrap). ---- */
+
+interface AChunk extends ChunkBase { readonly c: Uint8Array }
+interface InfAnt extends Ant { ch: AChunk | null }
+/** Limits: chunks (16 KB each: 32 MB) and steps. The world stops when either is reached. */
+const ANT_CHUNKS = 2048, ANT_STEPS = 1e9;
+
+export class InfAnts implements InfWorld {
+  readonly inf = true; readonly spec: Spec; readonly pal: number[]; readonly ents: InfAnt[];
+  readonly chunks = new Map<number, AChunk>(); steps = 0; stopped = '';
+  constructor(readonly dna: string, readonly N: number) {
+    const s = this.spec = decode(dna); this.pal = palette(dna, s.nc); this.ents = startAnts(s, dna, N).map(a => ({ ...a, ch: null }));
+  }
+  /** Colour of cell (x,y) (for tests). */
+  cell(x: number, y: number) { return this.chunks.get(ckey(x >> CSH, y >> CSH))?.c[((y & (CS - 1)) << CSH) | (x & (CS - 1))] ?? 0 }
+  private chunk(cx: number, cy: number) {
+    const k = ckey(cx, cy); let c = this.chunks.get(k);
+    if (!c) { if (this.chunks.size >= ANT_CHUNKS || !chunkOK(cx, cy)) return null; c = { cx, cy, v: 0, c: new Uint8Array(CS * CS) }; this.chunks.set(k, c) }
+    return c;
+  }
+  step(n: number) {
+    const nc = this.spec.nc, M = CS - 1;
+    n = Math.min(n, ANT_STEPS - this.steps);
+    while (n-- > 0 && !this.stopped) {
+      for (const e of this.ents) {
+        const cx = e.x >> CSH, cy = e.y >> CSH; let ch = e.ch;
+        if (!ch || ch.cx !== cx || ch.cy !== cy) { ch = e.ch = this.chunk(cx, cy); if (!ch) { this.stopped = 'size limit reached'; return } }
+        const i = ((e.y & M) << CSH) | (e.x & M), v = ch.c[i], ru = e.rules[v]; e.h = (e.h + ru[0]) & 7; ch.c[i] = (v + 1) % nc; ch.v++;
+        e.x += DX[e.h] * ru[1]; e.y += DY[e.h] * ru[1];
+      }
+      if (++this.steps >= ANT_STEPS) this.stopped = 'step limit reached';
+    }
+  }
+  patches(r: Rect) { const pal = this.pal; return chunkPatches(this.chunks, r, (c, px) => { const s = c.c; for (let i = 0; i < CS * CS; i++) px[i] = pal[s[i]] }) }
+  status() { return `${num(this.steps)} steps · ${this.chunks.size} chunks` + (this.stopped ? ` · ${this.stopped}` : '') }
 }
 
 /* ---- Rule editor: per ant, per colour: turn + stride ---- */
@@ -151,5 +196,6 @@ export const ants: WorldType<Ants> = {
   make: (d, n) => new Ants(d, n), rand: r => encode(rSpec(r)), mut: (d, r) => encode(mutate(decode(d), r)),
   valid: d => /^ant:([0-9a-f]{2})+$/i.test(d), edit,
   genes: ['Ants', 'Colours', 'Turns', 'Strides'], lock, space,
+  inf: { z: 2, cover: true, zmin: .1, zmax: 60, make: (d, n) => new InfAnts(d, n) },
   modes: { options: MODES, title: 'Turn directions', get: () => mode, set: i => { mode = i }, of: d => modeOf(decode(d)), fit },
 };

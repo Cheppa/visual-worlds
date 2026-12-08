@@ -2,8 +2,9 @@
 import { $ } from './lib/dom';
 import { look } from './lib/color';
 import { setCalm, setPageMode, setWorldSize } from './settings';
-import { cams, clearTiles, grid, on, resetGrid, S, WORLD_SIZES } from './engine';
-import { adoptMode, currentDNA, dhtml, focusDNA, lockRef, onSpeed, openWorld, pageDNA, renderHint, renderLocks, setMode, showDNA, updFav } from './controller';
+import { cams, clearTiles, fitCam, grid, on, resetGrid, S, WORLD_SIZES } from './engine';
+import { adoptMode, currentDNA, dhtml, focusDNA, lockRef, onSpeed, openWorld, pageDNA, renderHint, renderLocks, renderStatus, setMode, showDNA, updFav } from './controller';
+import type { World } from './types';
 import { favs } from './favourites';
 import { validDNA } from './worlds';
 
@@ -22,12 +23,15 @@ export function initUI() {
   /* Controls */
   $<HTMLSelectElement>('ps').onchange = e => { const s = e.target as HTMLSelectElement, d = S.T.pre[s.value]; s.value = ''; if (!d) return; if (S.mode === 'w') openWorld(d); else { adoptMode(d); resetGrid(d) } };
   $('pp').onclick = () => { S.paused = !S.paused; $('pp').textContent = S.paused ? '▶' : '⏸' };
-  $('rs').onclick = () => { if (S.mode === 'w') openWorld(S.world.dna); else { clearTiles(); showDNA(S.world.dna) } };
-  $('rn').onclick = () => { if (S.mode === 'w') openWorld(S.T.rand(Math.random)); else { grid.seed = (Math.random() * 1e9) | 0; resetGrid(null) } };
-  $('mu').onclick = () => resetGrid(focusDNA());
+  // Reset, 🎲 and Mutate keep the camera; ⌂ resets it.
+  $('rs').onclick = () => { if (S.mode === 'w') openWorld(S.world.dna, true); else { clearTiles(); showDNA(S.world.dna) } };
+  $('rn').onclick = () => { if (S.mode === 'w') openWorld(S.T.rand(Math.random, S.world.dna), true); else { grid.seed = (Math.random() * 1e9) | 0; resetGrid(null, true) } };
+  $('mu').onclick = () => resetGrid(focusDNA(), true);
+  $('fc').onclick = fitCam;
   $('mw').onclick = () => setMode('w'); $('mg').onclick = () => setMode('g');
   $('sp').oninput = onSpeed;
-  $('dive').onclick = () => { if (S.T.dive) openWorld(S.T.dive(S.world, cams.w, S.W, S.H)) };
+  // Infinite fractal/formula worlds carry the same view fields (view, N, k, it, ...) that dive() reads.
+  $('dive').onclick = () => { if (S.T.dive) openWorld(S.T.dive(S.world as World, cams.w, S.W, S.H)) };
   document.querySelectorAll<HTMLElement>('#tabs button').forEach(b => b.onclick = () => { const p = b.dataset.p!; if (p === S.page) return; openWorld(pageDNA(p)); setMode(S.mode) });
 
   /* Grid locks: toggling one re-generates the tiles around the current focus (selected tile, Mutate source, or world).
@@ -50,7 +54,7 @@ export function initUI() {
   /* Generation mode (Ants: 2/4/8 directions): snap the world, the grid source and the lock reference into it, regenerate the grid */
   $<HTMLSelectElement>('md').onchange = e => {
     const m = S.T.modes; if (!m) return; setPageMode(S.page, +(e.target as HTMLSelectElement).value);
-    const d = m.fit(S.world.dna); if (d !== S.world.dna) { const cw = cams.w; openWorld(d); cams.w = cw }
+    const d = m.fit(S.world.dna); if (d !== S.world.dna) openWorld(d, true);
     if (grid.src) grid.src = m.fit(grid.src); if (grid.ref) grid.ref = m.fit(grid.ref);
     regrid();
   };
@@ -59,13 +63,14 @@ export function initUI() {
   const ws = $<HTMLSelectElement>('ws');
   ws.innerHTML = WORLD_SIZES.map((z, i) => `<option value="${i}"${i === S.size ? ' selected' : ''}>${z.label}</option>`).join('');
   ws.onchange = () => { setWorldSize(+ws.value); openWorld(S.world.dna) };
+  setInterval(renderStatus, 300);
 
   /* Disco toggle: rebuild the world and grid tiles so their palettes pick up the new mode (camera kept) */
   const dc = $('dc');
   dc.classList.toggle('on', !look.calm);
   dc.onclick = () => {
     setCalm(!look.calm); dc.classList.toggle('on', !look.calm);
-    const cw = cams.w; openWorld(S.world.dna); cams.w = cw;
+    openWorld(S.world.dna, true);
     clearTiles(); showDNA(focusDNA());
   };
 
@@ -73,7 +78,7 @@ export function initUI() {
   const ed = $('ed');
   $('cfg').onclick = () => {
     if (!S.T.edit) return;
-    S.T.edit(focusDNA(), ed, n => { if (!validDNA(n)) return false; ed.hidden = true; if (S.mode === 'g') resetGrid(n); else openWorld(n); return true });
+    S.T.edit(focusDNA(), ed, n => { if (!validDNA(n)) return false; ed.hidden = true; if (S.mode === 'g') resetGrid(n, true); else openWorld(n, true); return true });
     ed.hidden = false;
   };
   ed.addEventListener('click', e => { if ((e.target as HTMLElement).id === 'eclose') ed.hidden = true });

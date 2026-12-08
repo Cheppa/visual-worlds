@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "visual-worlds",
+  "compatibility_date": "2026-12-01",
+  // No custom domain: served at visual-worlds.<account subdomain>.workers.dev.
+  "workers_dev": true,
+  "preview_urls": false,
+  // Static-only deploy, no worker script. `npm run build` writes the single self-contained dist/index.html, so only
+  // that is uploaded (not the source, tests or tooling).
+  "assets": {
+    "directory": "./dist",
+    // One page, no client-side routing: unknown paths should 404 rather than serve index.html.
+    "not_found_handling": "none"
+  },
+  // Nothing runs server-side, so there is nothing to log.
+  "observability": { "enabled": false }
+}

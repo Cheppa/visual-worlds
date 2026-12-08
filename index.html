@@ -12,7 +12,7 @@
 <main id="stage"><canvas id="cv"></canvas>
  <div id="ctl">
   <div class="row">
-   <button id="pp">⏸</button><button id="rs">⟲</button><button id="rn">🎲</button><button id="mu">Mutate</button><button id="dive">⌖ Dive</button>
+   <button id="pp">⏸</button><button id="rs" title="Reset the world">⟲</button><button id="fc" title="Reset the camera: fit the view">⌂</button><button id="rn">🎲</button><button id="mu">Mutate</button><button id="dive">⌖ Dive</button>
    <select id="ps"></select><select id="md"></select>
    <span style="flex:1"></span>
    <select id="ws" title="World size"></select><button id="mw" class="on">World</button><button id="mg">Grid</button>
@@ -20,6 +20,7 @@
   <div class="row" id="locks"></div>
   <div class="row"><input type="range" id="sp" min="0" max="5" step="0.05" value="3"><span id="sl"></span></div>
   <div id="hint"></div>
+  <div id="st" hidden></div>
  </div>
 <div id="ed" hidden></div><div id="fp" hidden></div></main>
 <nav id="tabs"><button data-p="ant" class="on">Ants</button><button data-p="gro">Growth</button><button data-p="lif">Life</button><button data-p="fra">Fractals</button><button data-p="for">Formula</button></nav>

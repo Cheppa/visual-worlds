@@ -45,8 +45,11 @@ async def main():
     await pg.screenshot(path='/tmp/worlds-fra_dive.png')
     # life editor
     await pg.click('#tabs [data-p=lif]');await pg.wait_for_timeout(500)
-    await pg.click('#cfg');await pg.fill('#cb','36');await pg.click('#eapp2');await pg.wait_for_timeout(500)
-    print('life cfg ->',await pg.input_value('#dna'))
+    await pg.fill('#dna','lif:0008000c46010001');await pg.click('#go')  # Conway B3/S23
+    await pg.click('#cfg');await pg.click('#ed [data-row="B"] [data-n="6"]');await pg.click('#ed [data-row="D"] [data-n="4"]')
+    print('life chips:',await pg.text_content('#lrule span'))
+    await pg.click('#eapp2');await pg.wait_for_timeout(500)
+    print('life cfg ->',await pg.input_value('#dna'),'(expect lif:0048001c..., B36/S234)')
     # formula editor incl. bad input
     await pg.click('#tabs [data-p=for]');await pg.wait_for_timeout(500)
     await pg.click('#cfg');await pg.fill('#cf','sin(x*');await pg.click('#eapp2')
@@ -98,10 +101,12 @@ async def main():
     await pg.evaluate("()=>{worlds.cams.g.x=1e6;worlds.cams.g.y=-1e6}");await pg.wait_for_timeout(100)
     print('pan clamp:',await pg.evaluate("()=>{const L=worlds.grid.space,c=worlds.cams.g;return 'camera '+c.x.toFixed(0)+','+c.y.toFixed(0)+' (map '+Number(L.w)*worlds.P+' wide)'}"))
     print('ant colours axis:',await pg.evaluate("()=>{const L=worlds.grid.space,ts=[...worlds.grid.cache.values()];return 'layout '+L.w+'x'+L.h+' | tiles '+ts.length+' | colours '+ts.map(t=>t.spec.nc).sort().join(',')}"))
-    # Life: same start for every tile (Density + Pattern + Seed locked), and the locked seed stays editable
-    await pg.click('#tabs [data-p=lif]');await pg.fill('#dna','lif:000800180c0312cd');await pg.click('#go');await pg.click('#mg')
-    for k in ['Density','Pattern','Seed']: await pg.click(f'#locks [data-lock="{k}"]')
-    await pg.wait_for_timeout(600)
+    # Life: the start is never random: 🎲 in World view keeps it, and every grid tile takes it from the world; the seed box reseeds them all
+    await pg.click('#tabs [data-p=lif]');await pg.fill('#dna','lif:000800180c0312cd');await pg.click('#go')
+    await pg.click('#rn');await pg.wait_for_timeout(100)
+    # start = density byte, pattern bits of the flags byte, seed bytes (0c, 03 -> pattern 1, 12cd)
+    print('life 🎲 keeps start:',await pg.evaluate("()=>{const d=worlds.S.world.dna;return d+' kept '+(d.slice(12,14)==='0c'&&(parseInt(d.slice(14,16),16)&14)===2&&d.slice(16,20)==='12cd')}"))
+    await pg.fill('#dna','lif:000800180c0312cd');await pg.click('#go');await pg.click('#mg');await pg.wait_for_timeout(600)
     same_start="""()=>{const T=worlds.TYPES.lif,ts=[...worlds.grid.cache.values()].slice(0,12),c0=T.make(ts[0].dna,64).c;
       return ts.length+' tiles, '+new Set(ts.map(t=>t.B+'/'+t.S)).size+' rules, identical start '+ts.every(t=>T.make(t.dna,64).c.every((v,i)=>v===c0[i]))
         +', seeds '+[...new Set(ts.map(t=>T.seed.get(t.dna)))].join('/')}"""
@@ -132,6 +137,27 @@ async def main():
       print('large',tab,r)
     await pg.screenshot(path='/tmp/worlds-large.png');await pg.select_option('#ws','0')
     print('back to small:',await pg.evaluate("()=>worlds.S.world.N"))
+    # Infinite size: every page fills the stage and keeps going when panned far past its starting area (no wrap)
+    await pg.select_option('#ws','3')
+    for tab in ['ant','gro','lif','fra','for']:
+      await pg.click(f'#tabs [data-p={tab}]');await pg.wait_for_timeout(1500)
+      await pg.evaluate("()=>{const c=worlds.cams.w;c.x+=3*worlds.S.W/c.z;c.y-=2*worlds.S.H/c.z}");await pg.wait_for_timeout(1000)
+      await pg.mouse.move(195,300)
+      for _ in range(3): await pg.mouse.wheel(0,-300)
+      await pg.wait_for_timeout(800)
+      r=await pg.evaluate("""()=>{const w=worlds.S.world;return 'infinite '+('inf' in w)+' | start area '+w.N+' | '+document.getElementById('st').textContent+' | patches '+JSON.stringify(worlds.patchStats())}""")
+      await pg.screenshot(path=f'/tmp/worlds-{tab}_inf.png')
+      print('infinite',tab,r)
+    await pg.select_option('#ws','0')
+    # camera: reset, random and Mutate keep it; the fit button resets it (Fractals: no grid locks set by earlier steps)
+    await pg.click('#tabs [data-p=fra]');await pg.wait_for_timeout(300)
+    await pg.evaluate("()=>{const c=worlds.cams.w;c.x+=37;c.z*=1.7}");cw=await pg.evaluate("()=>JSON.stringify(worlds.cams.w)")
+    await pg.click('#rs');await pg.click('#rn');kept=await pg.evaluate("()=>JSON.stringify(worlds.cams.w)")==cw
+    await pg.click('#fc');fitted=await pg.evaluate("()=>JSON.stringify(worlds.cams.w)")!=cw
+    await pg.click('#mg');await pg.evaluate("()=>{worlds.cams.g={x:333,y:-120,z:.8}}");await pg.click('#mu');await pg.click('#rn');await pg.wait_for_timeout(200)
+    gkept=await pg.evaluate("()=>JSON.stringify(worlds.cams.g)")=='{"x":333,"y":-120,"z":0.8}'
+    await pg.click('#fc');gfit=await pg.evaluate("()=>worlds.cams.g.x")!=333
+    print('camera: world kept by reset/random',kept,'| world fit',fitted,'| grid kept by mutate/random',gkept,'| grid fit',gfit);await pg.click('#mw')
     # no-disco toggle: two different 2-colour ants share a palette in calm mode, differ in disco mode
     same="()=>{const T=worlds.TYPES.ant;return JSON.stringify(T.make('ant:000206',8).pal)===JSON.stringify(T.make('ant:000602',8).pal)}"
     await pg.click('#tabs [data-p=ant]');await pg.click('#dc');await pg.wait_for_timeout(300)
